@@ -1,0 +1,246 @@
+(define-constant CONTRACT_OWNER tx-sender)
+(define-constant ERR_UNAUTHORIZED (err u100))
+(define-constant ERR_NOT_FOUND (err u101))
+(define-constant ERR_ALREADY_EXISTS (err u102))
+(define-constant ERR_INVALID_STATUS (err u103))
+(define-constant ERR_INSUFFICIENT_APPROVALS (err u104))
+(define-constant ERR_ALREADY_APPROVED (err u105))
+(define-constant ERR_CANNOT_APPROVE_OWN (err u106))
+
+(define-data-var next-record-id uint u1)
+
+(define-map criminal-records
+  { record-id: uint }
+  {
+    applicant: principal,
+    case-number: (string-ascii 50),
+    conviction-date: uint,
+    offense-type: (string-ascii 100),
+    status: (string-ascii 20),
+    created-at: uint,
+    expunged-at: (optional uint)
+  }
+)
+
+(define-map court-officials
+  { official: principal }
+  {
+    name: (string-ascii 100),
+    court-jurisdiction: (string-ascii 100),
+    authorized: bool,
+    added-at: uint
+  }
+)
+
+(define-map record-approvals
+  { record-id: uint, official: principal }
+  {
+    approved: bool,
+    approval-date: uint,
+    notes: (optional (string-ascii 500))
+  }
+)
+
+(define-map approval-counts
+  { record-id: uint }
+  { count: uint }
+)
+
+(define-read-only (get-record (record-id uint))
+  (map-get? criminal-records { record-id: record-id })
+)
+
+(define-read-only (get-court-official (official principal))
+  (map-get? court-officials { official: official })
+)
+
+(define-read-only (get-approval (record-id uint) (official principal))
+  (map-get? record-approvals { record-id: record-id, official: official })
+)
+
+(define-read-only (get-approval-count (record-id uint))
+  (default-to u0 (get count (map-get? approval-counts { record-id: record-id })))
+)
+
+(define-read-only (is-court-official (official principal))
+  (match (map-get? court-officials { official: official })
+    court-data (get authorized court-data)
+    false
+  )
+)
+
+(define-read-only (get-next-record-id)
+  (var-get next-record-id)
+)
+
+(define-public (add-court-official (official principal) (name (string-ascii 100)) (jurisdiction (string-ascii 100)))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (is-none (map-get? court-officials { official: official })) ERR_ALREADY_EXISTS)
+    (ok (map-set court-officials
+      { official: official }
+      {
+        name: name,
+        court-jurisdiction: jurisdiction,
+        authorized: true,
+        added-at: stacks-block-height
+      }
+    ))
+  )
+)
+
+(define-public (revoke-court-official (official principal))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (is-some (map-get? court-officials { official: official })) ERR_NOT_FOUND)
+    (ok (map-set court-officials
+      { official: official }
+      (merge (unwrap-panic (map-get? court-officials { official: official }))
+        { authorized: false }
+      )
+    ))
+  )
+)
+
+(define-public (submit-expungement-request 
+  (case-number (string-ascii 50))
+  (conviction-date uint)
+  (offense-type (string-ascii 100))
+)
+  (let
+    (
+      (record-id (var-get next-record-id))
+    )
+    (map-set criminal-records
+      { record-id: record-id }
+      {
+        applicant: tx-sender,
+        case-number: case-number,
+        conviction-date: conviction-date,
+        offense-type: offense-type,
+        status: "pending",
+        created-at: stacks-block-height,
+        expunged-at: none
+      }
+    )
+    (map-set approval-counts
+      { record-id: record-id }
+      { count: u0 }
+    )
+    (var-set next-record-id (+ record-id u1))
+    (ok record-id)
+  )
+)
+
+(define-public (approve-expungement (record-id uint) (notes (optional (string-ascii 500))))
+  (let
+    (
+      (record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND))
+      (current-count (get-approval-count record-id))
+    )
+    (asserts! (is-court-official tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status record) "pending") ERR_INVALID_STATUS)
+    (asserts! (is-none (map-get? record-approvals { record-id: record-id, official: tx-sender })) ERR_ALREADY_APPROVED)
+    (asserts! (not (is-eq tx-sender (get applicant record))) ERR_CANNOT_APPROVE_OWN)
+    
+    (map-set record-approvals
+      { record-id: record-id, official: tx-sender }
+      {
+        approved: true,
+        approval-date: stacks-block-height,
+        notes: notes
+      }
+    )
+    (map-set approval-counts
+      { record-id: record-id }
+      { count: (+ current-count u1) }
+    )
+    
+    (if (>= (+ current-count u1) u2)
+      (begin
+        (map-set criminal-records
+          { record-id: record-id }
+          (merge record {
+            status: "approved",
+            expunged-at: (some stacks-block-height)
+          })
+        )
+        (ok "approved")
+      )
+      (ok "partial-approval")
+    )
+  )
+)
+
+(define-public (reject-expungement (record-id uint) (notes (optional (string-ascii 500))))
+  (let
+    (
+      (record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND))
+    )
+    (asserts! (is-court-official tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status record) "pending") ERR_INVALID_STATUS)
+    (asserts! (is-none (map-get? record-approvals { record-id: record-id, official: tx-sender })) ERR_ALREADY_APPROVED)
+    
+    (map-set record-approvals
+      { record-id: record-id, official: tx-sender }
+      {
+        approved: false,
+        approval-date: stacks-block-height,
+        notes: notes
+      }
+    )
+    (map-set criminal-records
+      { record-id: record-id }
+      (merge record { status: "rejected" })
+    )
+    (ok true)
+  )
+)
+
+(define-public (withdraw-request (record-id uint))
+  (let
+    (
+      (record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get applicant record)) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status record) "pending") ERR_INVALID_STATUS)
+    
+    (map-set criminal-records
+      { record-id: record-id }
+      (merge record { status: "withdrawn" })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (verify-expungement (record-id uint))
+  (match (map-get? criminal-records { record-id: record-id })
+    record (ok {
+      record-id: record-id,
+      status: (get status record),
+      expunged: (is-eq (get status record) "approved"),
+      expunged-at: (get expunged-at record),
+      approval-count: (get-approval-count record-id)
+    })
+    ERR_NOT_FOUND
+  )
+)
+
+(define-read-only (get-applicant-records (applicant principal))
+  (ok applicant)
+)
+
+(define-public (update-record-status (record-id uint) (new-status (string-ascii 20)))
+  (let
+    (
+      (record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    
+    (map-set criminal-records
+      { record-id: record-id }
+      (merge record { status: new-status })
+    )
+    (ok true)
+  )
+)
