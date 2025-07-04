@@ -6,6 +6,8 @@
 (define-constant ERR_INSUFFICIENT_APPROVALS (err u104))
 (define-constant ERR_ALREADY_APPROVED (err u105))
 (define-constant ERR_CANNOT_APPROVE_OWN (err u106))
+(define-constant ERR_INQUIRY_UNAUTHORIZED (err u107))
+(define-constant ERR_INQUIRY_ALREADY_EXISTS (err u108))
 
 (define-data-var next-record-id uint u1)
 
@@ -242,5 +244,94 @@
       (merge record { status: new-status })
     )
     (ok true)
+  )
+)
+
+
+(define-map inquiry-authorization
+  { inquirer: principal }
+  {
+    name: (string-ascii 100),
+    organization: (string-ascii 100),
+    authorized: bool,
+    added-at: uint
+  }
+)
+
+(define-map inquiry-logs
+  { inquiry-id: uint }
+  {
+    inquirer: principal,
+    subject: principal,
+    record-id: uint,
+    inquiry-date: uint,
+    result: (string-ascii 20)
+  }
+)
+
+(define-data-var next-inquiry-id uint u1)
+
+(define-read-only (get-inquiry-authorization (inquirer principal))
+  (map-get? inquiry-authorization { inquirer: inquirer })
+)
+
+(define-read-only (is-authorized-inquirer (inquirer principal))
+  (match (map-get? inquiry-authorization { inquirer: inquirer })
+    auth-data (get authorized auth-data)
+    false
+  )
+)
+
+(define-public (add-inquiry-authorization (inquirer principal) (name (string-ascii 100)) (organization (string-ascii 100)))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (is-none (map-get? inquiry-authorization { inquirer: inquirer })) ERR_INQUIRY_ALREADY_EXISTS)
+    (ok (map-set inquiry-authorization
+      { inquirer: inquirer }
+      {
+        name: name,
+        organization: organization,
+        authorized: true,
+        added-at: stacks-block-height
+      }
+    ))
+  )
+)
+
+(define-public (revoke-inquiry-authorization (inquirer principal))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (is-some (map-get? inquiry-authorization { inquirer: inquirer })) ERR_NOT_FOUND)
+    (ok (map-set inquiry-authorization
+      { inquirer: inquirer }
+      (merge (unwrap-panic (map-get? inquiry-authorization { inquirer: inquirer }))
+        { authorized: false }
+      )
+    ))
+  )
+)
+
+(define-public (inquire-record-status (subject principal) (record-id uint))
+  (let
+    (
+      (record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND))
+      (inquiry-id (var-get next-inquiry-id))
+      (result (if (is-eq (get status record) "approved") "cleared" "active"))
+    )
+    (asserts! (is-authorized-inquirer tx-sender) ERR_INQUIRY_UNAUTHORIZED)
+    (asserts! (is-eq (get applicant record) subject) ERR_UNAUTHORIZED)
+    
+    (map-set inquiry-logs
+      { inquiry-id: inquiry-id }
+      {
+        inquirer: tx-sender,
+        subject: subject,
+        record-id: record-id,
+        inquiry-date: stacks-block-height,
+        result: result
+      }
+    )
+    (var-set next-inquiry-id (+ inquiry-id u1))
+    (ok { status: result, inquiry-id: inquiry-id })
   )
 )
