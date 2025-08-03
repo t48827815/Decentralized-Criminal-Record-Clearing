@@ -9,6 +9,14 @@
 (define-constant ERR_INQUIRY_UNAUTHORIZED (err u107))
 (define-constant ERR_INQUIRY_ALREADY_EXISTS (err u108))
 
+(define-constant ERR_INSUFFICIENT_PAYMENT (err u109))
+(define-constant ERR_NO_FUNDS_TO_WITHDRAW (err u110))
+(define-constant ERR_TRANSFER_FAILED (err u111))
+
+(define-data-var processing-fee uint u1000000)
+(define-data-var review-fee uint u500000)
+(define-data-var contract-balance uint u0)
+
 (define-data-var next-record-id uint u1)
 
 (define-map criminal-records
@@ -333,5 +341,114 @@
     )
     (var-set next-inquiry-id (+ inquiry-id u1))
     (ok { status: result, inquiry-id: inquiry-id })
+  )
+)
+
+
+(define-map fee-payments
+  { record-id: uint }
+  {
+    amount-paid: uint,
+    payment-date: uint,
+    refunded: bool
+  }
+)
+
+(define-map official-earnings
+  { official: principal }
+  { balance: uint }
+)
+
+(define-read-only (get-processing-fee)
+  (var-get processing-fee)
+)
+
+(define-read-only (get-review-fee)
+  (var-get review-fee)
+)
+
+(define-read-only (get-fee-payment (record-id uint))
+  (map-get? fee-payments { record-id: record-id })
+)
+
+(define-read-only (get-official-earnings (official principal))
+  (default-to u0 (get balance (map-get? official-earnings { official: official })))
+)
+
+(define-read-only (get-contract-balance)
+  (var-get contract-balance)
+)
+
+(define-public (set-processing-fee (new-fee uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (var-set processing-fee new-fee)
+    (ok true)
+  )
+)
+
+(define-public (set-review-fee (new-fee uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (var-set review-fee new-fee)
+    (ok true)
+  )
+)
+
+(define-public (pay-processing-fee (record-id uint))
+  (let
+    (
+      (fee-amount (var-get processing-fee))
+      (record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND))
+    )
+    (asserts! (is-eq tx-sender (get applicant record)) ERR_UNAUTHORIZED)
+    (asserts! (is-none (map-get? fee-payments { record-id: record-id })) ERR_ALREADY_EXISTS)
+    (asserts! (>= (stx-get-balance tx-sender) fee-amount) ERR_INSUFFICIENT_PAYMENT)
+    
+    (try! (stx-transfer? fee-amount tx-sender (as-contract tx-sender)))
+    (var-set contract-balance (+ (var-get contract-balance) fee-amount))
+    (map-set fee-payments
+      { record-id: record-id }
+      {
+        amount-paid: fee-amount,
+        payment-date: stacks-block-height,
+        refunded: false
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (distribute-review-payment (record-id uint) (official principal))
+  (let
+    (
+      (review-amount (var-get review-fee))
+      (current-balance (var-get contract-balance))
+      (current-earnings (get-official-earnings official))
+    )
+    (asserts! (is-court-official official) ERR_UNAUTHORIZED)
+    (asserts! (>= current-balance review-amount) ERR_NO_FUNDS_TO_WITHDRAW)
+    (asserts! (is-some (map-get? record-approvals { record-id: record-id, official: official })) ERR_NOT_FOUND)
+    
+    (var-set contract-balance (- current-balance review-amount))
+    (map-set official-earnings
+      { official: official }
+      { balance: (+ current-earnings review-amount) }
+    )
+    (ok true)
+  )
+)
+
+(define-public (withdraw-earnings)
+  (let
+    (
+      (earnings (get-official-earnings tx-sender))
+    )
+    (asserts! (> earnings u0) ERR_NO_FUNDS_TO_WITHDRAW)
+    (map-set official-earnings
+      { official: tx-sender }
+      { balance: u0 }
+    )
+    (as-contract (stx-transfer? earnings tx-sender tx-sender))
   )
 )
