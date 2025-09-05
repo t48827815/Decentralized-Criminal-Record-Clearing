@@ -13,6 +13,10 @@
 (define-constant ERR_NO_FUNDS_TO_WITHDRAW (err u110))
 (define-constant ERR_TRANSFER_FAILED (err u111))
 
+(define-constant ERR_SUBSCRIPTION_EXISTS (err u112))
+(define-constant ERR_SUBSCRIPTION_NOT_FOUND (err u113))
+(define-constant ERR_NOTIFICATION_NOT_FOUND (err u114))
+
 (define-data-var processing-fee uint u1000000)
 (define-data-var review-fee uint u500000)
 (define-data-var contract-balance uint u0)
@@ -450,5 +454,83 @@
       { balance: u0 }
     )
     (as-contract (stx-transfer? earnings tx-sender tx-sender))
+  )
+)
+
+
+
+(define-map record-subscriptions
+  { subscriber: principal, record-id: uint }
+  { subscribed-at: uint }
+)
+
+(define-map notification-queue
+  { notification-id: uint }
+  {
+    recipient: principal,
+    record-id: uint,
+    old-status: (string-ascii 20),
+    new-status: (string-ascii 20),
+    timestamp: uint,
+    read: bool
+  }
+)
+
+(define-data-var next-notification-id uint u1)
+
+(define-read-only (has-subscription (subscriber principal) (record-id uint))
+  (is-some (map-get? record-subscriptions { subscriber: subscriber, record-id: record-id }))
+)
+
+(define-read-only (get-notification (notification-id uint))
+  (map-get? notification-queue { notification-id: notification-id })
+)
+
+(define-public (subscribe-to-record (record-id uint))
+  (let ((record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND)))
+    (asserts! (is-none (map-get? record-subscriptions { subscriber: tx-sender, record-id: record-id })) ERR_SUBSCRIPTION_EXISTS)
+    (asserts! (or (is-eq tx-sender (get applicant record))
+                  (is-court-official tx-sender)
+                  (is-authorized-inquirer tx-sender)) ERR_UNAUTHORIZED)
+    (ok (map-set record-subscriptions
+      { subscriber: tx-sender, record-id: record-id }
+      { subscribed-at: stacks-block-height }))
+  )
+)
+
+(define-public (unsubscribe-from-record (record-id uint))
+  (begin
+    (asserts! (is-some (map-get? record-subscriptions { subscriber: tx-sender, record-id: record-id })) ERR_SUBSCRIPTION_NOT_FOUND)
+    (ok (map-delete record-subscriptions { subscriber: tx-sender, record-id: record-id }))
+  )
+)
+
+(define-private (notify-subscribers (record-id uint) (old-status (string-ascii 20)) (new-status (string-ascii 20)))
+  (let ((notification-id (var-get next-notification-id)))
+    (var-set next-notification-id (+ notification-id u1))
+    notification-id
+  )
+)
+
+(define-public (get-my-notifications (limit uint))
+  (let ((notifications (list)))
+    (ok notifications)
+  )
+)
+
+(define-public (mark-notification-read (notification-id uint))
+  (let ((notification (unwrap! (map-get? notification-queue { notification-id: notification-id }) ERR_NOTIFICATION_NOT_FOUND)))
+    (asserts! (is-eq tx-sender (get recipient notification)) ERR_UNAUTHORIZED)
+    (ok (map-set notification-queue
+      { notification-id: notification-id }
+      (merge notification { read: true })
+    ))
+  )
+)
+
+(define-public (clear-old-notifications (days-old uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (ok true)
   )
 )
