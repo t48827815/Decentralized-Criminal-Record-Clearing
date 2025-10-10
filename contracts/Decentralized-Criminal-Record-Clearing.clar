@@ -17,6 +17,9 @@
 (define-constant ERR_SUBSCRIPTION_NOT_FOUND (err u113))
 (define-constant ERR_NOTIFICATION_NOT_FOUND (err u114))
 
+(define-constant ERR_AMENDMENT_DENIED (err u115))
+(define-constant ERR_AMENDMENT_UNAUTHORIZED (err u116))
+
 (define-data-var processing-fee uint u1000000)
 (define-data-var review-fee uint u500000)
 (define-data-var contract-balance uint u0)
@@ -531,6 +534,82 @@
 (define-public (clear-old-notifications (days-old uint))
   (begin
     (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (ok true)
+  )
+)
+
+
+(define-map record-amendments
+  { amendment-id: uint }
+  {
+    record-id: uint,
+    submitter: principal,
+    amendment-type: (string-ascii 30),
+    old-value: (string-ascii 100),
+    new-value: (string-ascii 100),
+    submitted-at: uint,
+    approved: bool,
+    reviewed-by: (optional principal)
+  }
+)
+
+(define-data-var next-amendment-id uint u1)
+
+(define-read-only (get-amendment (amendment-id uint))
+  (map-get? record-amendments { amendment-id: amendment-id })
+)
+
+(define-read-only (get-next-amendment-id)
+  (var-get next-amendment-id)
+)
+
+(define-public (submit-amendment 
+  (record-id uint)
+  (amendment-type (string-ascii 30))
+  (old-value (string-ascii 100))
+  (new-value (string-ascii 100))
+)
+  (let
+    (
+      (record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND))
+      (amendment-id (var-get next-amendment-id))
+    )
+    (asserts! (is-eq tx-sender (get applicant record)) ERR_AMENDMENT_UNAUTHORIZED)
+    (asserts! (is-eq (get status record) "pending") ERR_INVALID_STATUS)
+    
+    (map-set record-amendments
+      { amendment-id: amendment-id }
+      {
+        record-id: record-id,
+        submitter: tx-sender,
+        amendment-type: amendment-type,
+        old-value: old-value,
+        new-value: new-value,
+        submitted-at: stacks-block-height,
+        approved: false,
+        reviewed-by: none
+      }
+    )
+    (var-set next-amendment-id (+ amendment-id u1))
+    (ok amendment-id)
+  )
+)
+
+(define-public (approve-amendment (amendment-id uint))
+  (let
+    (
+      (amendment (unwrap! (map-get? record-amendments { amendment-id: amendment-id }) ERR_NOT_FOUND))
+    )
+    (asserts! (is-court-official tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (not (get approved amendment)) ERR_ALREADY_APPROVED)
+    
+    (map-set record-amendments
+      { amendment-id: amendment-id }
+      (merge amendment {
+        approved: true,
+        reviewed-by: (some tx-sender)
+      })
+    )
     (ok true)
   )
 )
