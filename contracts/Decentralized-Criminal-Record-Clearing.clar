@@ -17,6 +17,10 @@
 (define-constant ERR_SUBSCRIPTION_NOT_FOUND (err u113))
 (define-constant ERR_NOTIFICATION_NOT_FOUND (err u114))
 
+(define-constant ERR_APPEAL_UNAUTHORIZED (err u117))
+(define-constant ERR_APPEAL_EXISTS (err u118))
+(define-constant ERR_CANNOT_APPEAL_STATUS (err u119))
+
 (define-constant ERR_AMENDMENT_DENIED (err u115))
 (define-constant ERR_AMENDMENT_UNAUTHORIZED (err u116))
 
@@ -611,5 +615,95 @@
       })
     )
     (ok true)
+  )
+)
+
+(define-map record-appeals
+  { appeal-id: uint }
+  {
+    record-id: uint,
+    appellant: principal,
+    justification: (string-ascii 500),
+    submitted-at: uint,
+    status: (string-ascii 20),
+    reviewed-by: (optional principal),
+    reviewed-at: (optional uint),
+    decision-notes: (optional (string-ascii 500))
+  }
+)
+
+(define-map appeal-by-record
+  { record-id: uint }
+  { appeal-id: uint }
+)
+
+(define-data-var next-appeal-id uint u1)
+
+(define-read-only (get-appeal (appeal-id uint))
+  (map-get? record-appeals { appeal-id: appeal-id })
+)
+
+(define-read-only (get-appeal-by-record (record-id uint))
+  (match (map-get? appeal-by-record { record-id: record-id })
+    appeal-ref (map-get? record-appeals { appeal-id: (get appeal-id appeal-ref) })
+    none
+  )
+)
+
+(define-public (submit-appeal (record-id uint) (justification (string-ascii 500)))
+  (let
+    (
+      (record (unwrap! (map-get? criminal-records { record-id: record-id }) ERR_NOT_FOUND))
+      (appeal-id (var-get next-appeal-id))
+    )
+    (asserts! (is-eq tx-sender (get applicant record)) ERR_APPEAL_UNAUTHORIZED)
+    (asserts! (is-eq (get status record) "rejected") ERR_CANNOT_APPEAL_STATUS)
+    (asserts! (is-none (map-get? appeal-by-record { record-id: record-id })) ERR_APPEAL_EXISTS)
+    
+    (map-set record-appeals
+      { appeal-id: appeal-id }
+      {
+        record-id: record-id,
+        appellant: tx-sender,
+        justification: justification,
+        submitted-at: stacks-block-height,
+        status: "pending",
+        reviewed-by: none,
+        reviewed-at: none,
+        decision-notes: none
+      }
+    )
+    (map-set appeal-by-record { record-id: record-id } { appeal-id: appeal-id })
+    (var-set next-appeal-id (+ appeal-id u1))
+    (ok appeal-id)
+  )
+)
+
+(define-public (review-appeal (appeal-id uint) (accept bool) (notes (optional (string-ascii 500))))
+  (let
+    (
+      (appeal (unwrap! (map-get? record-appeals { appeal-id: appeal-id }) ERR_NOT_FOUND))
+      (record (unwrap! (map-get? criminal-records { record-id: (get record-id appeal) }) ERR_NOT_FOUND))
+    )
+    (asserts! (is-court-official tx-sender) ERR_UNAUTHORIZED)
+    (asserts! (is-eq (get status appeal) "pending") ERR_INVALID_STATUS)
+    
+    (map-set record-appeals
+      { appeal-id: appeal-id }
+      (merge appeal {
+        status: (if accept "accepted" "denied"),
+        reviewed-by: (some tx-sender),
+        reviewed-at: (some stacks-block-height),
+        decision-notes: notes
+      })
+    )
+    (if accept
+      (map-set criminal-records
+        { record-id: (get record-id appeal) }
+        (merge record { status: "pending" })
+      )
+      true
+    )
+    (ok accept)
   )
 )
